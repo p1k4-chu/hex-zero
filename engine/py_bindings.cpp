@@ -1,8 +1,12 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
+#include <cmath>
 #include <cstring>
 #include "hex_board.hpp"
+
+#include <pybind11/stl.h>
+#include "mcts.hpp"
 
 namespace py = pybind11;
 using namespace hexzero;
@@ -37,4 +41,30 @@ PYBIND11_MODULE(hex_engine, m) {
             std::memcpy(arr.mutable_data(), vec.data(), vec.size() * sizeof(uint8_t));
             return arr;
         });
+
+    py::class_<MCTS>(m, "MCTS")
+        .def(py::init<int, float, uint32_t>(),
+             py::arg("board_size") = 11,
+             py::arg("c_puct") = 1.5f,
+             py::arg("seed") = 42)
+        .def("reset", &MCTS::reset, py::arg("root_board"))
+        .def("select_leaf", &MCTS::select_leaf)
+        .def("get_pending_state", [](const MCTS& self) {
+            auto vec = self.get_pending_state();
+            const int n = static_cast<int>(std::sqrt(vec.size() / 2));
+            py::array_t<float> arr({2, n, n});
+            std::memcpy(arr.mutable_data(), vec.data(), vec.size() * sizeof(float));
+            return arr;
+        })
+        .def("expand_and_backprop", [](MCTS& self, py::array_t<float> policy, float value) {
+            auto buf = policy.request();
+            const float* ptr = static_cast<const float*>(buf.ptr);
+            std::vector<float> vec(ptr, ptr + buf.size);
+            self.expand_and_backprop(vec, value);
+        }, py::arg("policy_probs"), py::arg("value"))
+        .def("add_root_dirichlet_noise", &MCTS::add_root_dirichlet_noise,
+             py::arg("alpha") = 0.3f, py::arg("epsilon") = 0.25f)
+        .def("get_root_visits", &MCTS::get_root_visits)
+        .def("get_policy", &MCTS::get_policy, py::arg("temperature") = 1.0f)
+        .def("select_action", &MCTS::select_action, py::arg("temperature") = 0.0f);
 }

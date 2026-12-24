@@ -9,6 +9,7 @@ find_package(pybind11 CONFIG REQUIRED)
 
 pybind11_add_module(hex_engine
     hex_board.cpp
+    mcts.cpp
     py_bindings.cpp
 )
 
