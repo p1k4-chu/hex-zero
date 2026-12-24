@@ -1,0 +1,24 @@
+# C++ / CMake build artifacts
+build*/
+*.o
+*.so
+*.dylib
+*.dll
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Training checkpoints & logs
+checkpoints/
+runs/
+*.pt
+*.pth
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
