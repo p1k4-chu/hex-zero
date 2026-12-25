@@ -1,8 +1,9 @@
-import * as ort from 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.mjs';
+import * as ort from 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.wasm.min.mjs';
 import createHexModule from './hex_engine.js';
 
 ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
 ort.env.wasm.numThreads = 1;
+const CACHE_BUCKET = Math.floor(Date.now() / (3 * 24 * 60 * 60 * 1000));
 
 let BOARD_SIZE = 9;
 let Module = null;
@@ -35,17 +36,19 @@ function broadcastState(extra = {}) {
 }
 
 async function loadBoardSize(size) {
-    if (!Module) Module = await createHexModule();
+    const modelUrl = `./models/hex_${size}x${size}.onnx?v=${CACHE_BUCKET}`;
 
-    if (!sessions[size]) {
-        const modelUrl = `./models/hex_${size}x${size}.onnx?v=${Date.now()}`;
-        sessions[size] = await ort.InferenceSession.create(modelUrl, {
-            executionProviders: ['wasm'],
-        });
-    }
+    const [mod, sess] = await Promise.all([
+        Module ? Promise.resolve(Module) : createHexModule(),
+        sessions[size]
+            ? Promise.resolve(sessions[size])
+            : ort.InferenceSession.create(modelUrl, { executionProviders: ['wasm'] }),
+    ]);
 
+    Module = mod;
+    sessions[size] = sess;
     BOARD_SIZE = size;
-    session = sessions[size];
+    session = sess;
 
     if (board) board.delete();
     if (mcts) mcts.delete();

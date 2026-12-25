@@ -49,7 +49,7 @@ const customSimsVal = document.getElementById('custom-sims-val');
 const realisticDelayToggle = document.getElementById('realistic-delay-toggle');
 const showStatsToggle = document.getElementById('show-stats-toggle');
 
-const worker = new Worker('./worker.js?v=6', { type: 'module' });
+const worker = new Worker('./worker.js?v=7', { type: 'module' });
 
 const HEX_DIRS = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, 1], [1, -1]];
 const DIFF_SIMS = { easy: 40, medium: 120, hard: 300 };
@@ -183,7 +183,6 @@ async function detectAvailableModels() {
             try {
                 const res = await fetch(`./models/hex_${s}x${s}.onnx`, {
                     method: 'HEAD',
-                    cache: 'no-store',
                 });
                 return res.ok ? s : null;
             } catch {
@@ -545,7 +544,7 @@ function hideSwapOverlay() {
 function buildBoardSVG(n) {
     const R = 26;
     const H = Math.sqrt(3) * R;
-    const pad = R * 1.1;
+    const pad = R * 0.22;
 
     const width = pad * 2 + 1.5 * R * (n - 1) + 2 * R;
     const height = pad * 2 + H * (n - 1 + 0.5 * (n - 1)) + H;
@@ -981,10 +980,20 @@ worker.onmessage = (e) => {
 /* ================= BOOT ================= */
 updateSoundIcon();
 initHomeBackground();
+
+const bootSize = settings.size;
+worker.postMessage({
+    type: 'init',
+    size: bootSize,
+    autoStart: false,
+});
+
 detectAvailableModels().then(() => {
-    worker.postMessage({
-        type: 'init',
-        size: settings.size,
-        autoStart: false,
-    });
+    if (settings.size !== bootSize) {
+        worker.postMessage({
+            type: 'init',
+            size: settings.size,
+            autoStart: false,
+        });
+    }
 });
