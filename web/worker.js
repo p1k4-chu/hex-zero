@@ -65,16 +65,18 @@ self.onmessage = async (e) => {
 
     if (msg.type === 'init') {
         try {
+            let modelUrl = './model.onnx';
             try {
-                const metaRes = await fetch('./model_meta.json');
+                const metaRes = await fetch(`./model_meta.json?t=${Date.now()}`, { cache: 'no-store' });
                 if (metaRes.ok) {
                     const meta = await metaRes.json();
                     if (meta.board_size) BOARD_SIZE = meta.board_size;
+                    modelUrl = `./model.onnx?v=${BOARD_SIZE}-${meta.iter ?? 0}`;
                 }
             } catch (_) {}
 
             Module = await createHexModule();
-            session = await ort.InferenceSession.create('./model.onnx', {
+            session = await ort.InferenceSession.create(modelUrl, {
                 executionProviders: ['wasm'],
             });
             board = new Module.HexBoard(BOARD_SIZE);
