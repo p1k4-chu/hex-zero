@@ -280,7 +280,8 @@ function startNewGame() {
     busy = humanPlayer === 2;
     if (busy && clockEnabled) startClock();
     statusEl.textContent = busy ? 'hex-zero is thinking...' : 'Your turn!';
-    botSub.textContent = `${boardSize}×${boardSize} AlphaZero`;
+    const botDir = humanPlayer === 1 ? 'Left ↔ Right' : 'Top ↔ Bottom';
+    botSub.textContent = `${boardSize}×${boardSize} · ${botDir}`;
     worker.postMessage({ type: 'newGame', humanPlayer, sims: Number(simsRange.value) });
 }
 
@@ -301,7 +302,8 @@ worker.onmessage = (e) => {
         buildBoardSVG(boardSize);
         resetClocks();
         busy = false;
-        botSub.textContent = `${boardSize}×${boardSize} AlphaZero`;
+        const botDir = humanPlayer === 1 ? 'Left ↔ Right' : 'Top ↔ Bottom';
+        botSub.textContent = `${boardSize}×${boardSize} · ${botDir}`;
         statusEl.textContent = 'Your turn! Tap any hex to start the clock.';
         return;
     }
