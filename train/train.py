@@ -32,11 +32,12 @@ def render_board(board: hex_engine.HexBoard) -> str:
 
 
 @torch.no_grad()
-def evaluate_batch(model: HexNet, states: list, device: torch.device):
-    x = torch.from_numpy(np.stack(states)).to(device)
-    logits, values = model(x)
-    probs = F.softmax(logits, dim=-1).cpu().numpy()
-    vals = values.squeeze(-1).cpu().numpy()
+def evaluate_batch(model: HexNet, states_np: np.ndarray, device: torch.device):
+    x = torch.from_numpy(states_np).to(device, non_blocking=True)
+    with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=(device.type == "cuda")):
+        logits, values = model(x)
+    probs = F.softmax(logits.float(), dim=-1).cpu().numpy()
+    vals = values.float().squeeze(-1).cpu().numpy()
     return probs, vals
 
 
@@ -49,39 +50,37 @@ def play_parallel_games(
     temp_moves: int,
     seed_base: int,
 ):
-    """Plays `num_games` self-play games concurrently, batching all NN evals onto the GPU."""
     boards = [hex_engine.HexBoard(board_size) for _ in range(num_games)]
-    mctss = [hex_engine.MCTS(board_size, 1.5, seed_base + i) for i in range(num_games)]
+    batch_mcts = hex_engine.BatchMCTS(num_games, board_size, 1.5, seed_base)
     trajectories = [[] for _ in range(num_games)]
     active = list(range(num_games))
+    dir_alpha = max(0.08, 10.0 / (board_size * board_size))
 
     while active:
         for i in active:
-            mctss[i].reset(boards[i])
+            batch_mcts.reset(i, boards[i])
 
         for sim in range(num_sims):
-            eval_indices = []
-            eval_states = []
-            for i in active:
-                if mctss[i].select_leaf():
-                    eval_indices.append(i)
-                    eval_states.append(mctss[i].get_pending_state())
-
-            if eval_states:
-                probs_batch, vals_batch = evaluate_batch(model, eval_states, device)
-                for idx, probs, val in zip(eval_indices, probs_batch, vals_batch):
-                    mctss[idx].expand_and_backprop(probs, float(val))
-                    if sim == 0:
-                        mctss[idx].add_root_dirichlet_noise(alpha=0.3, epsilon=0.25)
+            eval_indices, states_np = batch_mcts.select_leaves(active)
+            if eval_indices:
+                probs_batch, vals_batch = evaluate_batch(model, states_np, device)
+                batch_mcts.expand_batch(
+                    eval_indices,
+                    probs_batch,
+                    vals_batch,
+                    add_noise=(sim == 0),
+                    alpha=dir_alpha,
+                    epsilon=0.25,
+                )
 
         still_active = []
         for i in active:
-            pi = np.array(mctss[i].get_policy(1.0), dtype=np.float32)
+            pi = np.array(batch_mcts.get_policy(i, 1.0), dtype=np.float32)
             state = boards[i].get_canonical_state()
             trajectories[i].append((state, pi, boards[i].current_player()))
 
             temp = 1.0 if boards[i].move_count() < temp_moves else 0.0
-            canonical_action = mctss[i].select_action(temp)
+            canonical_action = batch_mcts.select_action(i, temp)
             boards[i].play_action(boards[i].canonical_to_real(canonical_action))
 
             if not boards[i].is_terminal():
@@ -94,7 +93,6 @@ def play_parallel_games(
         for state, pi, player in trajectories[i]:
             z = 1.0 if player == winner else -1.0
             samples.append((state, pi, z))
-            # Exact 180-degree Hex symmetry augmentation
             samples.append((np.flip(state, axis=(1, 2)).copy(), pi[::-1].copy(), z))
 
     return samples, boards[-1]
@@ -117,13 +115,11 @@ def eval_vs_random_batched(
         bot_turn = [i for i in active if boards[i].current_player() == bot_players[i]]
         rand_turn = [i for i in active if boards[i].current_player() != bot_players[i]]
 
-        # Play random moves immediately
         for i in rand_turn:
             legal = np.flatnonzero(boards[i].get_legal_moves_canonical())
             action = int(random.choice(legal))
             boards[i].play_action(boards[i].canonical_to_real(action))
 
-        # Batch all bot MCTS searches together
         if bot_turn:
             for i in bot_turn:
                 mctss[i].reset(boards[i])
@@ -136,7 +132,7 @@ def eval_vs_random_batched(
                         eval_indices.append(i)
                         eval_states.append(mctss[i].get_pending_state())
                 if eval_states:
-                    probs_batch, vals_batch = evaluate_batch(model, eval_states, device)
+                    probs_batch, vals_batch = evaluate_batch(model, np.stack(eval_states), device)
                     for idx, probs, val in zip(eval_indices, probs_batch, vals_batch):
                         mctss[idx].expand_and_backprop(probs, float(val))
 
@@ -153,6 +149,7 @@ def eval_vs_random_batched(
 def train_epoch(model, optimizer, buffer, batch_size, steps, device):
     model.train()
     total_p_loss = 0.0
+    total_kl = 0.0
     total_v_loss = 0.0
 
     for _ in range(steps):
@@ -164,6 +161,7 @@ def train_epoch(model, optimizer, buffer, batch_size, steps, device):
         logits, values = model(states)
         log_probs = F.log_softmax(logits, dim=-1)
         p_loss = -(target_pis * log_probs).sum(dim=-1).mean()
+        pi_ent = -(target_pis * torch.log(target_pis.clamp_min(1e-8))).sum(dim=-1).mean()
         v_loss = F.mse_loss(values, target_vs)
         loss = p_loss + v_loss
 
@@ -172,9 +170,10 @@ def train_epoch(model, optimizer, buffer, batch_size, steps, device):
         optimizer.step()
 
         total_p_loss += p_loss.item()
+        total_kl += (p_loss - pi_ent).item()
         total_v_loss += v_loss.item()
 
-    return total_p_loss / steps, total_v_loss / steps
+    return total_p_loss / steps, total_kl / steps, total_v_loss / steps
 
 
 def main():
@@ -230,13 +229,17 @@ def main():
         replay_buffer.extend(samples)
 
         train_steps = max(20, len(samples) // args.batch_size * 4)
-        p_loss, v_loss = train_epoch(model, optimizer, replay_buffer, args.batch_size, train_steps, device)
-        win_rate = eval_vs_random_batched(args.size, model, device, num_games=20, num_sims=max(30, args.sims // 2))
+        p_loss, kl_loss, v_loss = train_epoch(
+            model, optimizer, replay_buffer, args.batch_size, train_steps, device
+        )
+        win_rate = eval_vs_random_batched(
+            args.size, model, device, num_games=20, num_sims=max(30, args.sims // 2)
+        )
         dt = time.time() - t0
 
         print(
             f"\n[Iter {it:03d}/{args.iters}] "
-            f"p_loss={p_loss:.3f} | v_loss={v_loss:.3f} | "
+            f"p_loss={p_loss:.3f} | kl={kl_loss:.3f} | v_loss={v_loss:.3f} | "
             f"vs_random={win_rate * 100:5.1f}% | "
             f"buf={len(replay_buffer)} | {dt:.1f}s"
         )
