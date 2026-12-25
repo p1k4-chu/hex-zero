@@ -44,6 +44,7 @@ public:
     std::vector<int> get_root_visits() const;
     std::vector<float> get_policy(float temperature = 1.0f) const;
     int select_action(float temperature = 0.0f);
+    float get_action_value(int canonical_action) const;
 
 private:
     int select_child(int node_idx) const;

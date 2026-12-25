@@ -230,5 +230,14 @@ int MCTS::select_action(float temperature) {
     std::discrete_distribution<int> dist(policy.begin(), policy.end());
     return dist(rng_);
 }
-
+float MCTS::get_action_value(int canonical_action) const {
+    if (nodes_.empty()) return 0.0f;
+    for (int child_idx : nodes_[0].children) {
+        const MCTSNode& c = nodes_[child_idx];
+        if (c.action == canonical_action && c.visits > 0) {
+            return c.value_sum / static_cast<float>(c.visits);
+        }
+    }
+    return 0.0f;
+}
 }  // namespace hexzero

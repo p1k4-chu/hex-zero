@@ -33,5 +33,6 @@ EMSCRIPTEN_BINDINGS(hex_zero_wasm) {
             auto vec = convertJSArrayToNumberVector<float>(js_policy);
             self.expand_and_backprop(vec, value);
         }))
-        .function("select_action", &MCTS::select_action);
+        .function("select_action", &MCTS::select_action)
+        .function("get_action_value", &MCTS::get_action_value);
 }
