@@ -1,0 +1,6 @@
+{
+  "board_size": 5,
+  "blocks": 4,
+  "channels": 64,
+  "iter": 2
+}

@@ -1,6 +1,7 @@
 import argparse
 import os
 
+import json
 import numpy as np
 import onnxruntime as ort
 import torch
@@ -62,6 +63,19 @@ def main():
     size_kb = os.path.getsize(args.output) / 1024
     print(f"Exported {args.output} ({size_kb:.1f} KB) | board={size}x{size} | max_diff={max_diff:.2e}")
 
+    meta_path = os.path.join(os.path.dirname(args.output) or ".", "model_meta.json")
+    with open(meta_path, "w") as f:
+        json.dump(
+            {
+                "board_size": size,
+                "blocks": ckpt["blocks"],
+                "channels": ckpt["channels"],
+                "iter": ckpt.get("iter", 0),
+            },
+            f,
+            indent=2,
+        )
+    print(f"Wrote {meta_path}")
 
 if __name__ == "__main__":
     main()

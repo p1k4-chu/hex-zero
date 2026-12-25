@@ -1,7 +1,7 @@
 import * as ort from 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.mjs';
 import createHexModule from './hex_engine.js';
 
-const BOARD_SIZE = 5;
+let BOARD_SIZE = 5;
 
 ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
 ort.env.wasm.numThreads = 1;
@@ -65,6 +65,14 @@ self.onmessage = async (e) => {
 
     if (msg.type === 'init') {
         try {
+            try {
+                const metaRes = await fetch('./model_meta.json');
+                if (metaRes.ok) {
+                    const meta = await metaRes.json();
+                    if (meta.board_size) BOARD_SIZE = meta.board_size;
+                }
+            } catch (_) {}
+
             Module = await createHexModule();
             session = await ort.InferenceSession.create('./model.onnx', {
                 executionProviders: ['wasm'],

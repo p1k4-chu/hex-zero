@@ -32,70 +32,75 @@ def render_board(board: hex_engine.HexBoard) -> str:
 
 
 @torch.no_grad()
-def evaluate_state(model: HexNet, state: np.ndarray, device: torch.device):
-    x = torch.from_numpy(state).unsqueeze(0).to(device)
-    logits, value = model(x)
-    probs = F.softmax(logits, dim=-1).squeeze(0).cpu().numpy()
-    return probs, float(value.item())
+def evaluate_batch(model: HexNet, states: list, device: torch.device):
+    x = torch.from_numpy(np.stack(states)).to(device)
+    logits, values = model(x)
+    probs = F.softmax(logits, dim=-1).cpu().numpy()
+    vals = values.squeeze(-1).cpu().numpy()
+    return probs, vals
 
 
-def run_mcts(
-    mcts: hex_engine.MCTS,
-    board: hex_engine.HexBoard,
-    model: HexNet,
-    device: torch.device,
-    num_sims: int,
-    add_noise: bool = False,
-):
-    mcts.reset(board)
-    for sim in range(num_sims):
-        if mcts.select_leaf():
-            state = mcts.get_pending_state()
-            probs, val = evaluate_state(model, state, device)
-            mcts.expand_and_backprop(probs, val)
-            if sim == 0 and add_noise:
-                mcts.add_root_dirichlet_noise(alpha=0.3, epsilon=0.25)
-
-
-def play_self_play_game(
+def play_parallel_games(
     board_size: int,
     model: HexNet,
     device: torch.device,
+    num_games: int,
     num_sims: int,
     temp_moves: int,
-    seed: int,
+    seed_base: int,
 ):
-    board = hex_engine.HexBoard(board_size)
-    mcts = hex_engine.MCTS(board_size, 1.5, seed)
-    trajectory = []
+    """Plays `num_games` self-play games concurrently, batching all NN evals onto the GPU."""
+    boards = [hex_engine.HexBoard(board_size) for _ in range(num_games)]
+    mctss = [hex_engine.MCTS(board_size, 1.5, seed_base + i) for i in range(num_games)]
+    trajectories = [[] for _ in range(num_games)]
+    active = list(range(num_games))
 
-    while not board.is_terminal():
-        run_mcts(mcts, board, model, device, num_sims, add_noise=True)
+    while active:
+        for i in active:
+            mctss[i].reset(boards[i])
 
-        # Training target is always the normalized visit distribution (temp = 1.0)
-        pi = np.array(mcts.get_policy(1.0), dtype=np.float32)
-        state = board.get_canonical_state()
-        trajectory.append((state, pi, board.current_player()))
+        for sim in range(num_sims):
+            eval_indices = []
+            eval_states = []
+            for i in active:
+                if mctss[i].select_leaf():
+                    eval_indices.append(i)
+                    eval_states.append(mctss[i].get_pending_state())
 
-        # Exploration early, greedy late
-        temp = 1.0 if board.move_count() < temp_moves else 0.0
-        canonical_action = mcts.select_action(temp)
-        board.play_action(board.canonical_to_real(canonical_action))
+            if eval_states:
+                probs_batch, vals_batch = evaluate_batch(model, eval_states, device)
+                for idx, probs, val in zip(eval_indices, probs_batch, vals_batch):
+                    mctss[idx].expand_and_backprop(probs, float(val))
+                    if sim == 0:
+                        mctss[idx].add_root_dirichlet_noise(alpha=0.3, epsilon=0.25)
 
-    winner = board.winner()
+        still_active = []
+        for i in active:
+            pi = np.array(mctss[i].get_policy(1.0), dtype=np.float32)
+            state = boards[i].get_canonical_state()
+            trajectories[i].append((state, pi, boards[i].current_player()))
+
+            temp = 1.0 if boards[i].move_count() < temp_moves else 0.0
+            canonical_action = mctss[i].select_action(temp)
+            boards[i].play_action(boards[i].canonical_to_real(canonical_action))
+
+            if not boards[i].is_terminal():
+                still_active.append(i)
+        active = still_active
+
     samples = []
-    for state, pi, player in trajectory:
-        z = 1.0 if player == winner else -1.0
-        samples.append((state, pi, z))
-        # Exact 180-degree Hex symmetry augmentation
-        state_rot = np.flip(state, axis=(1, 2)).copy()
-        pi_rot = pi[::-1].copy()
-        samples.append((state_rot, pi_rot, z))
+    for i in range(num_games):
+        winner = boards[i].winner()
+        for state, pi, player in trajectories[i]:
+            z = 1.0 if player == winner else -1.0
+            samples.append((state, pi, z))
+            # Exact 180-degree Hex symmetry augmentation
+            samples.append((np.flip(state, axis=(1, 2)).copy(), pi[::-1].copy(), z))
 
-    return samples, board
+    return samples, boards[-1]
 
 
-def eval_vs_random(
+def eval_vs_random_batched(
     board_size: int,
     model: HexNet,
     device: torch.device,
@@ -103,24 +108,45 @@ def eval_vs_random(
     num_sims: int = 40,
 ):
     model.eval()
-    wins = 0
-    for g in range(num_games):
-        board = hex_engine.HexBoard(board_size)
-        mcts = hex_engine.MCTS(board_size, 1.5, 10000 + g)
-        bot_player = 1 if g % 2 == 0 else 2
+    boards = [hex_engine.HexBoard(board_size) for _ in range(num_games)]
+    mctss = [hex_engine.MCTS(board_size, 1.5, 10000 + g) for g in range(num_games)]
+    bot_players = [1 if g % 2 == 0 else 2 for g in range(num_games)]
+    active = list(range(num_games))
 
-        while not board.is_terminal():
-            if board.current_player() == bot_player:
-                run_mcts(mcts, board, model, device, num_sims, add_noise=False)
-                action = mcts.select_action(0.0)
-                board.play_action(board.canonical_to_real(action))
-            else:
-                legal = np.flatnonzero(board.get_legal_moves_canonical())
-                action = int(random.choice(legal))
-                board.play_action(board.canonical_to_real(action))
+    while active:
+        bot_turn = [i for i in active if boards[i].current_player() == bot_players[i]]
+        rand_turn = [i for i in active if boards[i].current_player() != bot_players[i]]
 
-        if board.winner() == bot_player:
-            wins += 1
+        # Play random moves immediately
+        for i in rand_turn:
+            legal = np.flatnonzero(boards[i].get_legal_moves_canonical())
+            action = int(random.choice(legal))
+            boards[i].play_action(boards[i].canonical_to_real(action))
+
+        # Batch all bot MCTS searches together
+        if bot_turn:
+            for i in bot_turn:
+                mctss[i].reset(boards[i])
+
+            for _ in range(num_sims):
+                eval_indices = []
+                eval_states = []
+                for i in bot_turn:
+                    if mctss[i].select_leaf():
+                        eval_indices.append(i)
+                        eval_states.append(mctss[i].get_pending_state())
+                if eval_states:
+                    probs_batch, vals_batch = evaluate_batch(model, eval_states, device)
+                    for idx, probs, val in zip(eval_indices, probs_batch, vals_batch):
+                        mctss[idx].expand_and_backprop(probs, float(val))
+
+            for i in bot_turn:
+                action = mctss[i].select_action(0.0)
+                boards[i].play_action(boards[i].canonical_to_real(action))
+
+        active = [i for i in active if not boards[i].is_terminal()]
+
+    wins = sum(1 for i in range(num_games) if boards[i].winner() == bot_players[i])
     return wins / num_games
 
 
@@ -152,63 +178,81 @@ def train_epoch(model, optimizer, buffer, batch_size, steps, device):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Train hex-zero via AlphaZero self-play")
-    parser.add_argument("--size", type=int, default=5, help="Hex board size (e.g. 5, 7, 11)")
-    parser.add_argument("--iters", type=int, default=15, help="Training iterations")
-    parser.add_argument("--games", type=int, default=20, help="Self-play games per iteration")
-    parser.add_argument("--sims", type=int, default=60, help="MCTS simulations per move")
+    parser = argparse.ArgumentParser(description="Train hex-zero via batched AlphaZero self-play")
+    parser.add_argument("--size", type=int, default=7, help="Hex board size (e.g. 5, 7, 11)")
+    parser.add_argument("--iters", type=int, default=40, help="Total training iterations")
+    parser.add_argument("--games", type=int, default=64, help="Parallel self-play games per iteration")
+    parser.add_argument("--sims", type=int, default=100, help="MCTS simulations per move")
     parser.add_argument("--blocks", type=int, default=4, help="ResNet blocks")
     parser.add_argument("--channels", type=int, default=64, help="ResNet channels")
-    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--buffer-size", type=int, default=60000)
     parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--save-dir", type=str, default="checkpoints")
+    parser.add_argument("--resume", type=str, default=None, help="Path to .pt checkpoint to resume from")
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Training hex-zero ({args.size}x{args.size}) on {device}")
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
 
-    model = HexNet(args.size, args.blocks, args.channels).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
-    replay_buffer = deque(maxlen=20000)
+    start_iter = 1
+    if args.resume:
+        ckpt = torch.load(args.resume, map_location=device, weights_only=True)
+        args.size = ckpt["board_size"]
+        args.blocks = ckpt["blocks"]
+        args.channels = ckpt["channels"]
+        start_iter = ckpt.get("iter", 0) + 1
+        model = HexNet(args.size, args.blocks, args.channels).to(device)
+        model.load_state_dict(ckpt["model_state"])
+        optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+        if "optimizer_state" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer_state"])
+            for g in optimizer.param_groups:
+                g["lr"] = args.lr
+        print(f"Resumed {args.resume} at iter {start_iter} ({args.size}x{args.size}) on {device}")
+    else:
+        model = HexNet(args.size, args.blocks, args.channels).to(device)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+        print(f"Training hex-zero ({args.size}x{args.size}, {args.blocks}b/{args.channels}c) on {device}")
 
-    os.makedirs("checkpoints", exist_ok=True)
-    temp_moves = max(4, args.size)
+    replay_buffer = deque(maxlen=args.buffer_size)
+    os.makedirs(args.save_dir, exist_ok=True)
+    temp_moves = max(6, args.size + 2)
 
-    for it in range(1, args.iters + 1):
+    for it in range(start_iter, args.iters + 1):
         t0 = time.time()
         model.eval()
-        last_board = None
-        new_samples = 0
 
-        for g in range(args.games):
-            samples, last_board = play_self_play_game(
-                args.size, model, device, args.sims, temp_moves, seed=it * 1000 + g
-            )
-            replay_buffer.extend(samples)
-            new_samples += len(samples)
+        samples, last_board = play_parallel_games(
+            args.size, model, device, args.games, args.sims, temp_moves, seed_base=it * 10000
+        )
+        replay_buffer.extend(samples)
 
-        train_steps = max(10, new_samples // args.batch_size * 4)
+        train_steps = max(20, len(samples) // args.batch_size * 4)
         p_loss, v_loss = train_epoch(model, optimizer, replay_buffer, args.batch_size, train_steps, device)
-        win_rate = eval_vs_random(args.size, model, device, num_games=16, num_sims=max(25, args.sims // 2))
+        win_rate = eval_vs_random_batched(args.size, model, device, num_games=20, num_sims=max(30, args.sims // 2))
         dt = time.time() - t0
 
         print(
-            f"\n[Iter {it:02d}/{args.iters}] "
+            f"\n[Iter {it:03d}/{args.iters}] "
             f"p_loss={p_loss:.3f} | v_loss={v_loss:.3f} | "
             f"vs_random={win_rate * 100:5.1f}% | "
             f"buf={len(replay_buffer)} | {dt:.1f}s"
         )
         print(render_board(last_board))
 
-        ckpt_path = f"checkpoints/hex_{args.size}x{args.size}_latest.pt"
-        torch.save(
-            {
-                "board_size": args.size,
-                "blocks": args.blocks,
-                "channels": args.channels,
-                "model_state": model.state_dict(),
-            },
-            ckpt_path,
-        )
+        ckpt_data = {
+            "iter": it,
+            "board_size": args.size,
+            "blocks": args.blocks,
+            "channels": args.channels,
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+        }
+        torch.save(ckpt_data, os.path.join(args.save_dir, f"hex_{args.size}x{args.size}_latest.pt"))
+        if it % 10 == 0:
+            torch.save(ckpt_data, os.path.join(args.save_dir, f"hex_{args.size}x{args.size}_iter{it:03d}.pt"))
 
 
 if __name__ == "__main__":
