@@ -54,6 +54,7 @@ def play_parallel_games(
     num_sims: int,
     temp_moves: int,
     seed_base: int,
+    rand_p1_prob: float = 0.5,
 ):
     boards = [hex_engine.HexBoard(board_size) for _ in range(num_games)]
     batch_mcts = hex_engine.BatchMCTS(num_games, board_size, 1.5, seed_base)
@@ -62,8 +63,9 @@ def play_parallel_games(
     dir_alpha = max(0.08, 10.0 / (board_size * board_size))
 
     # Break P1 dominance: give P1 a random first stone in 50% of games (unrecorded)
-    for i in range(0, num_games, 2):
-        boards[i].play_action(random.randrange(board_size * board_size))
+    for i in range(num_games):
+        if random.random() < rand_p1_prob:
+            boards[i].play_action(random.randrange(board_size * board_size))
 
     max_steps = board_size * board_size + 2
     step = 0
@@ -224,6 +226,7 @@ def main():
     parser.add_argument("--save-dir", type=str, default="checkpoints")
     parser.add_argument("--resume", type=str, default=None, help="Path to .pt checkpoint to resume from")
     parser.add_argument("--temp-moves", type=int, default=8, help="Stochastic opening moves before greedy play")
+    parser.add_argument("--rand-p1-prob", type=float, default=0.5, help="Probability of a random unrecorded P1 opening")
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -259,7 +262,7 @@ def main():
         model.eval()
 
         samples, last_board, p1_win, avg_moves = play_parallel_games(
-            args.size, model, device, args.games, args.sims, temp_moves, seed_base=it * 10000
+            args.size, model, device, args.games, args.sims, temp_moves, seed_base=it * 10000, rand_p1_prob=args.rand_p1_prob
         )
         replay_buffer.extend(samples)
 
