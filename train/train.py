@@ -61,6 +61,10 @@ def play_parallel_games(
     active = list(range(num_games))
     dir_alpha = max(0.08, 10.0 / (board_size * board_size))
 
+    # Break P1 dominance: give P1 a random first stone in 50% of games (unrecorded)
+    for i in range(0, num_games, 2):
+        boards[i].play_action(random.randrange(board_size * board_size))
+
     max_steps = board_size * board_size + 2
     step = 0
     while active and step < max_steps:
@@ -111,7 +115,10 @@ def play_parallel_games(
             samples.append((state, pi, z))
             samples.append((np.flip(state, axis=(1, 2)).copy(), pi[::-1].copy(), z))
 
-    return samples, boards[-1]
+    finished = [b for b in boards if b.winner() != 0]
+    p1_win = sum(1 for b in finished if b.winner() == 1) / max(1, len(finished))
+    avg_moves = sum(b.move_count() for b in boards) / num_games
+    return samples, boards[-1], p1_win, avg_moves
 
 
 def eval_vs_random_batched(
@@ -244,13 +251,13 @@ def main():
 
     replay_buffer = deque(maxlen=args.buffer_size)
     os.makedirs(args.save_dir, exist_ok=True)
-    temp_moves = max(6, args.size + 2)
+    temp_moves = max(10, args.size * 2)
 
     for it in range(start_iter, args.iters + 1):
         t0 = time.time()
         model.eval()
 
-        samples, last_board = play_parallel_games(
+        samples, last_board, p1_win, avg_moves = play_parallel_games(
             args.size, model, device, args.games, args.sims, temp_moves, seed_base=it * 10000
         )
         replay_buffer.extend(samples)
@@ -267,7 +274,7 @@ def main():
         print(
             f"\n[Iter {it:03d}/{args.iters}] "
             f"p_loss={p_loss:.3f} | kl={kl_loss:.3f} | v_loss={v_loss:.3f} | "
-            f"vs_random={win_rate * 100:5.1f}% | "
+            f"vs_random={win_rate * 100:5.1f}% | p1={p1_win * 100:4.1f}% | moves={avg_moves:4.1f} | "
             f"buf={len(replay_buffer)} | {dt:.1f}s",
             flush=True,
         )
