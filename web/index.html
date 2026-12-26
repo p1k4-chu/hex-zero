@@ -177,7 +177,6 @@
             gap: 8px;
         }
 
-        /* Ultra-Clean Top Bar (No Title Text / Pill) */
         .top-header {
             display: flex;
             align-items: center;
@@ -205,7 +204,7 @@
         .icon-btn:active { transform: scale(0.93); }
         .icon-btn.muted { color: var(--muted); }
 
-        /* Matiks-Style Player Rows */
+        /* Player Rows */
         .player-row {
             width: 100%;
             display: flex;
@@ -317,6 +316,37 @@
             to { opacity: 0.45; }
         }
 
+        /* Live Eval Bar (Spectator Mode) */
+        .eval-bar-wrap {
+            display: none;
+            align-items: center;
+            gap: 8px;
+            padding: 0 4px;
+        }
+        .eval-bar-wrap.visible { display: flex; }
+        .eval-pct {
+            font-size: 0.72rem;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            min-width: 34px;
+        }
+        .eval-pct.p1 { color: var(--p1); text-align: left; }
+        .eval-pct.p2 { color: var(--p2); text-align: right; }
+        .eval-track {
+            flex: 1;
+            height: 8px;
+            border-radius: 999px;
+            background: var(--p2);
+            overflow: hidden;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .eval-fill {
+            height: 100%;
+            width: 50%;
+            background: var(--p1);
+            transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
         /* Board Stage */
         .board-stage {
             position: relative;
@@ -373,6 +403,22 @@
             stroke-width: 3.4;
             filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.9));
         }
+        .move-num-label {
+            font-size: 13px;
+            font-weight: 800;
+            fill: #101013;
+            text-anchor: middle;
+            dominant-baseline: central;
+            pointer-events: none;
+        }
+        .cand-label {
+            font-size: 11px;
+            font-weight: 700;
+            fill: #f4f4f5;
+            text-anchor: middle;
+            dominant-baseline: central;
+            pointer-events: none;
+        }
         @keyframes popIn {
             0% { transform: scale(0.55); opacity: 0.6; }
             75% { transform: scale(1.06); opacity: 1; }
@@ -420,7 +466,7 @@
         }
         .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-        /* Big Colorful Centered Victory Overlay */
+        /* Victory Overlay */
         .victory-overlay {
             position: absolute;
             inset: 0;
@@ -517,13 +563,14 @@
             border: 1px solid var(--border);
         }
 
-        /* Minimal Footer */
+        /* Footer & Spectator Controls */
         .footer-bar {
             display: flex;
             align-items: center;
             justify-content: center;
             gap: 10px;
             min-height: 28px;
+            flex-wrap: wrap;
         }
         .status {
             font-size: 0.82rem;
@@ -542,6 +589,38 @@
             cursor: pointer;
         }
         .rematch-btn.visible { display: inline-block; }
+
+        .spectator-bar {
+            display: none;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            width: 100%;
+        }
+        .spectator-bar.visible { display: flex; }
+        .spec-btn {
+            background: var(--surface);
+            color: var(--text);
+            border: 1px solid var(--border);
+            border-radius: 9px;
+            padding: 6px 11px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background 0.15s ease, transform 0.12s ease;
+        }
+        .spec-btn:hover { background: var(--surface-2); }
+        .spec-btn:active { transform: scale(0.95); }
+        .spec-btn:disabled { opacity: 0.4; cursor: default; }
+        .spec-btn.accent {
+            background: rgba(166, 242, 73, 0.14);
+            border-color: rgba(166, 242, 73, 0.45);
+            color: var(--p1);
+        }
+        .spec-btn.danger {
+            color: var(--p2);
+            border-color: rgba(244, 63, 142, 0.35);
+        }
 
         /* Shared Segmented Controls & Modal */
         .field {
@@ -628,11 +707,13 @@
             user-select: none;
         }
         .adv-body {
+            position: relative;
             display: flex;
             flex-direction: column;
             gap: 13px;
             margin-top: 12px;
             padding-top: 10px;
+            padding-bottom: 14px;
             border-top: 1px solid var(--border);
         }
         .toggle-row {
@@ -656,6 +737,48 @@
         }
         .slider-wrap.visible { display: flex; }
         .slider-wrap input[type="range"] { width: 100%; accent-color: var(--p1); }
+
+        /* Invisible 3-tap secret trigger tucked in bottom-right of Advanced Options */
+        .secret-trigger {
+            position: absolute;
+            right: -4px;
+            bottom: -6px;
+            width: 44px;
+            height: 26px;
+            background: transparent;
+            border: none;
+            padding: 0;
+            cursor: default;
+            opacity: 0;
+        }
+
+        /* Hidden Spectator Config Panel */
+        .secret-panel {
+            display: none;
+            flex-direction: column;
+            gap: 12px;
+            margin-top: 4px;
+            padding: 12px;
+            border-radius: 11px;
+            background: rgba(166, 242, 73, 0.04);
+            border: 1px dashed rgba(166, 242, 73, 0.35);
+        }
+        .secret-panel.unlocked { display: flex; }
+        .secret-badge {
+            font-size: 0.72rem;
+            font-weight: 800;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: var(--p1);
+        }
+        .secret-sliders {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .secret-sliders input[type="range"] { width: 100%; accent-color: var(--p1); }
+        .secret-sliders input.pink-range { accent-color: var(--p2); }
+
         .apply-btn {
             width: 100%;
             background: var(--p1);
@@ -672,27 +795,12 @@
                 padding: 6px 6px 8px;
                 gap: 4px;
             }
-            .icon-btn {
-                width: 32px;
-                height: 32px;
-            }
-            .avatar {
-                width: 34px;
-                height: 34px;
-            }
-            .player-row {
-                padding: 2px 4px;
-            }
-            .board-stage {
-                padding: 4px 2px;
-                border-radius: 14px;
-            }
-            svg.hex-board {
-                max-height: 76dvh;
-            }
-            .footer-bar {
-                min-height: 16px;
-            }
+            .icon-btn { width: 32px; height: 32px; }
+            .avatar { width: 34px; height: 34px; }
+            .player-row { padding: 2px 4px; }
+            .board-stage { padding: 4px 2px; border-radius: 14px; }
+            svg.hex-board { max-height: 76dvh; }
+            .footer-bar { min-height: 16px; }
         }
     </style>
 </head>
@@ -737,7 +845,6 @@
 
     <!-- ================= GAME SCREEN ================= -->
     <div class="app">
-        <!-- Minimal Header (No Title Text) -->
         <div class="top-header">
             <button id="home-btn" class="icon-btn" title="Home" aria-label="Home">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -773,7 +880,7 @@
             </div>
         </div>
 
-        <!-- Top Player: Bot -->
+        <!-- Top Player -->
         <div id="bot-bar" class="player-row">
             <div class="player-left">
                 <div class="avatar">
@@ -786,7 +893,7 @@
                 </div>
                 <div>
                     <div class="name-line">
-                        <span class="player-name">hex-zero</span>
+                        <span id="bot-name" class="player-name">hex-zero</span>
                         <span id="bot-badge" class="hex-badge p2"></span>
                     </div>
                     <div id="bot-sub" class="player-sub">Left ↔ Right</div>
@@ -802,7 +909,16 @@
             </div>
         </div>
 
-        <!-- Board Canvas + Centered Victory Overlay -->
+        <!-- Live Eval Bar (Spectator Mode Only) -->
+        <div id="eval-bar-wrap" class="eval-bar-wrap">
+            <span id="eval-p1-pct" class="eval-pct p1">50%</span>
+            <div class="eval-track">
+                <div id="eval-fill" class="eval-fill"></div>
+            </div>
+            <span id="eval-p2-pct" class="eval-pct p2">50%</span>
+        </div>
+
+        <!-- Board Canvas + Victory Overlay -->
         <div class="board-stage">
             <div id="toast" class="toast"></div>
             <div id="board-container"></div>
@@ -819,7 +935,7 @@
             </div>
         </div>
 
-        <!-- Bottom Player: You -->
+        <!-- Bottom Player -->
         <div id="human-bar" class="player-row">
             <div class="player-left">
                 <div class="avatar">
@@ -830,7 +946,7 @@
                 </div>
                 <div>
                     <div class="name-line">
-                        <span class="player-name">You</span>
+                        <span id="human-name" class="player-name">You</span>
                         <span id="human-badge" class="hex-badge p1"></span>
                     </div>
                     <div id="human-sub" class="player-sub">Top ↔ Bottom</div>
@@ -846,8 +962,14 @@
             </div>
         </div>
 
-        <!-- Minimal Footer (Only subtle turn hint or post-dismiss rematch) -->
+        <!-- Footer -->
         <div class="footer-bar">
+            <div id="spectator-bar" class="spectator-bar">
+                <button id="spec-play-btn" class="spec-btn accent">⏸ Pause</button>
+                <button id="spec-step-btn" class="spec-btn" disabled>⏭ Step</button>
+                <button id="spec-speed-btn" class="spec-btn">⏱ 1.2s</button>
+                <button id="spec-exit-btn" class="spec-btn danger">✕ Exit</button>
+            </div>
             <div id="status" class="status"></div>
             <button id="rematch-btn" class="rematch-btn">Play Again</button>
         </div>
@@ -917,6 +1039,69 @@
                         <span>Show Engine Stats (ms &amp; Eval)</span>
                         <input id="show-stats-toggle" type="checkbox" />
                     </label>
+
+                    <!-- Invisible 3-tap secret trigger -->
+                    <button id="secret-trigger-btn" class="secret-trigger" type="button" aria-hidden="true" tabindex="-1"></button>
+
+                    <!-- Hidden Spectator Panel (revealed after 3 taps) -->
+                    <div id="secret-panel" class="secret-panel">
+                        <div class="secret-badge">⚡ Spectator Mode · AI vs. AI</div>
+
+                        <label class="toggle-row">
+                            <span>HexZero vs. HexZero</span>
+                            <input id="spectator-toggle" type="checkbox" />
+                        </label>
+
+                        <div class="secret-sliders">
+                            <div>
+                                <div class="toggle-row" style="font-size: 0.78rem; color: var(--muted);">
+                                    <span>Green (P1) Sims</span>
+                                    <strong id="spec-p1-sims-val" style="color: var(--p1);">120</strong>
+                                </div>
+                                <input id="spec-p1-sims-range" type="range" min="20" max="500" step="20" value="120" />
+                            </div>
+
+                            <div>
+                                <div class="toggle-row" style="font-size: 0.78rem; color: var(--muted);">
+                                    <span>Pink (P2) Sims</span>
+                                    <strong id="spec-p2-sims-val" style="color: var(--p2);">120</strong>
+                                </div>
+                                <input id="spec-p2-sims-range" class="pink-range" type="range" min="20" max="500" step="20" value="120" />
+                            </div>
+
+                            <div>
+                                <div class="toggle-row" style="font-size: 0.78rem; color: var(--muted);">
+                                    <span>Move Delay</span>
+                                    <strong id="spec-delay-val" style="color: var(--text);">1.2s</strong>
+                                </div>
+                                <input id="spec-delay-range" type="range" min="200" max="4000" step="200" value="1200" />
+                            </div>
+                        </div>
+
+                        <div class="field">
+                            <div class="field-label">Opening Style</div>
+                            <div id="spec-opening-group" class="seg-group">
+                                <button class="seg-btn" data-val="greedy">Greedy</button>
+                                <button class="seg-btn" data-val="varied">Varied</button>
+                                <button class="seg-btn" data-val="random_p1">Rand P1</button>
+                            </div>
+                        </div>
+
+                        <label class="toggle-row">
+                            <span>Top-5 Candidate Heatmap</span>
+                            <input id="spec-heatmap-toggle" type="checkbox" checked />
+                        </label>
+
+                        <label class="toggle-row">
+                            <span>Show Move Numbers</span>
+                            <input id="spec-numbers-toggle" type="checkbox" checked />
+                        </label>
+
+                        <label class="toggle-row">
+                            <span>Auto-Rematch</span>
+                            <input id="spec-autorematch-toggle" type="checkbox" />
+                        </label>
+                    </div>
                 </div>
             </details>
 
@@ -924,6 +1109,6 @@
         </div>
     </div>
 
-    <script type="module" src="./main.js?v=7"></script>
+    <script type="module" src="./main.js?v=8"></script>
 </body>
 </html>

@@ -26,6 +26,8 @@ const victoryViewBtn = document.getElementById('victory-view-btn');
 
 const botBar = document.getElementById('bot-bar');
 const humanBar = document.getElementById('human-bar');
+const botNameEl = document.getElementById('bot-name');
+const humanNameEl = document.getElementById('human-name');
 const botBadge = document.getElementById('bot-badge');
 const humanBadge = document.getElementById('human-badge');
 const botSub = document.getElementById('bot-sub');
@@ -34,6 +36,17 @@ const botClockEl = document.getElementById('bot-clock');
 const humanClockEl = document.getElementById('human-clock');
 const botClockText = document.getElementById('bot-clock-text');
 const humanClockText = document.getElementById('human-clock-text');
+
+const evalBarWrap = document.getElementById('eval-bar-wrap');
+const evalFill = document.getElementById('eval-fill');
+const evalP1Pct = document.getElementById('eval-p1-pct');
+const evalP2Pct = document.getElementById('eval-p2-pct');
+
+const spectatorBar = document.getElementById('spectator-bar');
+const specPlayBtn = document.getElementById('spec-play-btn');
+const specStepBtn = document.getElementById('spec-step-btn');
+const specSpeedBtn = document.getElementById('spec-speed-btn');
+const specExitBtn = document.getElementById('spec-exit-btn');
 
 const settingsModal = document.getElementById('settings-modal');
 const closeSettingsBtn = document.getElementById('close-settings-btn');
@@ -49,11 +62,27 @@ const customSimsVal = document.getElementById('custom-sims-val');
 const realisticDelayToggle = document.getElementById('realistic-delay-toggle');
 const showStatsToggle = document.getElementById('show-stats-toggle');
 
-const worker = new Worker('./worker.js?v=7', { type: 'module' });
+// Secret Spectator DOM refs
+const secretTriggerBtn = document.getElementById('secret-trigger-btn');
+const secretPanel = document.getElementById('secret-panel');
+const spectatorToggle = document.getElementById('spectator-toggle');
+const specP1SimsRange = document.getElementById('spec-p1-sims-range');
+const specP1SimsVal = document.getElementById('spec-p1-sims-val');
+const specP2SimsRange = document.getElementById('spec-p2-sims-range');
+const specP2SimsVal = document.getElementById('spec-p2-sims-val');
+const specDelayRange = document.getElementById('spec-delay-range');
+const specDelayVal = document.getElementById('spec-delay-val');
+const specOpeningGroup = document.getElementById('spec-opening-group');
+const specHeatmapToggle = document.getElementById('spec-heatmap-toggle');
+const specNumbersToggle = document.getElementById('spec-numbers-toggle');
+const specAutorematchToggle = document.getElementById('spec-autorematch-toggle');
+
+const worker = new Worker('./worker.js?v=8', { type: 'module' });
 
 const HEX_DIRS = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, 1], [1, -1]];
 const DIFF_SIMS = { easy: 40, medium: 120, hard: 300 };
 const CANDIDATE_SIZES = [5, 7, 9, 11];
+const SPEED_PRESETS = [400, 1200, 2400, 3600];
 const STORAGE_KEY = 'hex_zero_settings_v2';
 
 let settings = loadSettings();
@@ -70,9 +99,21 @@ let swapUsed = false;
 let openingMove = null;
 let lastBotStats = null;
 
+// Spectator runtime state
+let secretUnlocked = false;
+let secretTapCount = 0;
+let secretTapTimer = null;
+let spectatorPaused = false;
+let spectatorThinking = false;
+let spectatorLastStats = { 1: null, 2: null };
+let moveNumbers = [];
+let autoRematchTimer = null;
+
 let cellEls = [];
 let cellCenters = [];
 let prevCells = [];
+let moveNumGroup = null;
+let heatmapGroup = null;
 let swapOverlayEl = null;
 let borderP1Els = [];
 let borderP2Els = [];
@@ -156,10 +197,19 @@ function loadSettings() {
         realisticDelay: true,
         showStats: false,
         sound: true,
+        spectatorMode: false,
+        specP1Sims: 120,
+        specP2Sims: 120,
+        specDelayMs: 1200,
+        specOpening: 'varied',
+        specHeatmap: true,
+        specNumbers: true,
+        specAutoRematch: false,
     };
     try {
         const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-        return { ...defaults, ...saved };
+        // Always start in normal Human vs AI mode on fresh page load unless unlocked
+        return { ...defaults, ...saved, spectatorMode: false };
     } catch {
         return defaults;
     }
@@ -181,9 +231,7 @@ async function detectAvailableModels() {
     const checks = await Promise.all(
         CANDIDATE_SIZES.map(async (s) => {
             try {
-                const res = await fetch(`./models/hex_${s}x${s}.onnx`, {
-                    method: 'HEAD',
-                });
+                const res = await fetch(`./models/hex_${s}x${s}.onnx`, { method: 'HEAD' });
                 return res.ok ? s : null;
             } catch {
                 return null;
@@ -283,6 +331,10 @@ function showToast(text, duration = 2200) {
 function clearWinAnimations() {
     for (const t of winAnimTimers) clearTimeout(t);
     winAnimTimers = [];
+    if (autoRematchTimer) {
+        clearTimeout(autoRematchTimer);
+        autoRematchTimer = null;
+    }
 }
 
 function hideVictoryOverlay() {
@@ -290,8 +342,12 @@ function hideVictoryOverlay() {
 }
 
 function showVictoryOverlay(winnerPlayer, subtitleText) {
-    const youWon = winnerPlayer === humanPlayer;
-    victoryTitle.textContent = youWon ? 'YOU WIN!' : 'HEX-ZERO WINS!';
+    if (settings.spectatorMode) {
+        victoryTitle.textContent = winnerPlayer === 1 ? 'GREEN WINS!' : 'PINK WINS!';
+    } else {
+        const youWon = winnerPlayer === humanPlayer;
+        victoryTitle.textContent = youWon ? 'YOU WIN!' : 'HEX-ZERO WINS!';
+    }
     victorySub.textContent = subtitleText;
 
     victoryCard.classList.remove('theme-p1', 'theme-p2');
@@ -303,10 +359,138 @@ function showVictoryOverlay(winnerPlayer, subtitleText) {
     victoryPlayBtn.classList.add(`primary-p${winnerPlayer}`);
 
     victoryOverlay.classList.add('show');
-    sfxWin(youWon);
+    sfxWin(settings.spectatorMode ? true : winnerPlayer === humanPlayer);
+}
+
+function updateEvalBar(actingPlayer, rootValue) {
+    const p1Val = actingPlayer === 1 ? rootValue : -rootValue;
+    const p1Pct = Math.max(2, Math.min(98, Math.round(((p1Val + 1) / 2) * 100)));
+    const p2Pct = 100 - p1Pct;
+    evalFill.style.width = `${p1Pct}%`;
+    evalP1Pct.textContent = `${p1Pct}%`;
+    evalP2Pct.textContent = `${p2Pct}%`;
+}
+
+function resetEvalBar() {
+    evalFill.style.width = '50%';
+    evalP1Pct.textContent = '50%';
+    evalP2Pct.textContent = '50%';
+}
+
+function clearHeatmap() {
+    if (heatmapGroup) heatmapGroup.innerHTML = '';
+}
+
+function renderHeatmap(candidates, actingPlayer, chosenIdx = -1) {
+    clearHeatmap();
+    if (!settings.spectatorMode || !settings.specHeatmap || !heatmapGroup) return;
+
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const R = 26;
+    const maxProb = candidates?.[0]?.prob || 1;
+    const baseRgb = actingPlayer === 1 ? '166, 242, 73' : '244, 63, 142';
+    const shown = new Set();
+
+    for (const cand of candidates || []) {
+        if (prevCells[cand.idx] !== 0) continue;
+        shown.add(cand.idx);
+        const [cx, cy] = cellCenters[cand.idx] || [0, 0];
+        const isChosen = cand.idx === chosenIdx;
+        const alpha = 0.14 + 0.34 * (cand.prob / maxProb);
+
+        const poly = document.createElementNS(svgNS, 'polygon');
+        const v = hexVertices(cx, cy, R - 2.2);
+        poly.setAttribute('points', v.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' '));
+        poly.setAttribute('fill', `rgba(${baseRgb}, ${alpha.toFixed(2)})`);
+        poly.setAttribute('stroke', isChosen ? '#ffffff' : `rgba(${baseRgb}, 0.85)`);
+        poly.setAttribute('stroke-width', isChosen ? '2.8' : '1.6');
+        poly.style.pointerEvents = 'none';
+        heatmapGroup.appendChild(poly);
+
+        const txt = document.createElementNS(svgNS, 'text');
+        txt.setAttribute('x', cx.toFixed(1));
+        txt.setAttribute('y', cy.toFixed(1));
+        txt.setAttribute('class', 'cand-label');
+        txt.textContent = `${Math.round(cand.prob * 100)}%`;
+        heatmapGroup.appendChild(txt);
+    }
+
+    // If MCTS overruled the NN's top-5, still highlight the chosen hex
+    if (chosenIdx >= 0 && prevCells[chosenIdx] === 0 && !shown.has(chosenIdx)) {
+        const [cx, cy] = cellCenters[chosenIdx] || [0, 0];
+        const poly = document.createElementNS(svgNS, 'polygon');
+        const v = hexVertices(cx, cy, R - 2.2);
+        poly.setAttribute('points', v.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' '));
+        poly.setAttribute('fill', `rgba(${baseRgb}, 0.28)`);
+        poly.setAttribute('stroke', '#ffffff');
+        poly.setAttribute('stroke-width', '2.8');
+        poly.style.pointerEvents = 'none';
+        heatmapGroup.appendChild(poly);
+
+        const txt = document.createElementNS(svgNS, 'text');
+        txt.setAttribute('x', cx.toFixed(1));
+        txt.setAttribute('y', cy.toFixed(1));
+        txt.setAttribute('class', 'cand-label');
+        txt.textContent = '★';
+        heatmapGroup.appendChild(txt);
+    }
+}
+
+function renderMoveNumbers() {
+    if (!moveNumGroup) return;
+    moveNumGroup.innerHTML = '';
+    if (!settings.spectatorMode || !settings.specNumbers) return;
+
+    const svgNS = 'http://www.w3.org/2000/svg';
+    for (let i = 0; i < moveNumbers.length; i++) {
+        const num = moveNumbers[i];
+        if (!num) continue;
+        const [cx, cy] = cellCenters[i] || [0, 0];
+        const txt = document.createElementNS(svgNS, 'text');
+        txt.setAttribute('x', cx.toFixed(1));
+        txt.setAttribute('y', cy.toFixed(1));
+        txt.setAttribute('class', 'move-num-label');
+        txt.textContent = String(num);
+        moveNumGroup.appendChild(txt);
+    }
+}
+
+function updateSpectatorControls() {
+    const isSpec = settings.spectatorMode;
+    evalBarWrap.classList.toggle('visible', isSpec);
+    spectatorBar.classList.toggle('visible', isSpec);
+
+    if (isSpec) {
+        specPlayBtn.textContent = spectatorPaused ? '▶ Play' : '⏸ Pause';
+        specStepBtn.disabled = !spectatorPaused || gameOver || spectatorThinking;
+        specSpeedBtn.textContent = `⏱ ${(settings.specDelayMs / 1000).toFixed(1)}s`;
+    }
+}
+
+function requestSpectatorStep() {
+    if (!settings.spectatorMode || gameOver || spectatorThinking || onHomeScreen) return;
+    spectatorThinking = true;
+    updateSpectatorControls();
+    const sims = activePlayer === 1 ? settings.specP1Sims : settings.specP2Sims;
+    worker.postMessage({
+        type: 'spectatorStep',
+        sims,
+        delayMs: settings.specDelayMs,
+        openingMode: settings.specOpening,
+    });
 }
 
 function updateBotSub() {
+    if (settings.spectatorMode) {
+        const s2 = spectatorLastStats[2];
+        const s1 = spectatorLastStats[1];
+        botSub.textContent = s2 ? `Left ↔ Right · ${s2.elapsedMs}ms` : 'Left ↔ Right';
+        humanSub.textContent = s1
+            ? (s1.isRandomOpening ? 'Top ↔ Bottom · Rand opening' : `Top ↔ Bottom · ${s1.elapsedMs}ms`)
+            : 'Top ↔ Bottom';
+        return;
+    }
+
     const botDir = humanPlayer === 1 ? 'Left ↔ Right' : 'Top ↔ Bottom';
     if (settings.showStats && lastBotStats) {
         const winPct = Math.round(((1 - lastBotStats.rootValue) / 2) * 100);
@@ -338,6 +522,47 @@ function formatTime(ms) {
 }
 
 function updatePlayerBars() {
+    if (settings.spectatorMode) {
+        // Bottom = Green (P1), Top = Pink (P2)
+        humanNameEl.textContent = 'hex-zero · P1';
+        botNameEl.textContent = 'hex-zero · P2';
+        humanBadge.classList.remove('p1', 'p2');
+        botBadge.classList.remove('p1', 'p2');
+        humanBadge.classList.add('p1');
+        botBadge.classList.add('p2');
+
+        humanClockEl.querySelector('.clock-icon').style.display = 'none';
+        botClockEl.querySelector('.clock-icon').style.display = 'none';
+        humanClockText.textContent = `${settings.specP1Sims} sims`;
+        botClockText.textContent = `${settings.specP2Sims} sims`;
+        updateBotSub();
+
+        humanBar.classList.remove('active-p1', 'active-p2', 'inactive', 'victory-fade');
+        botBar.classList.remove('active-p1', 'active-p2', 'inactive', 'victory-fade');
+        humanClockEl.classList.remove('ticking-p1', 'ticking-p2', 'low');
+        botClockEl.classList.remove('ticking-p1', 'ticking-p2', 'low');
+
+        if (gameOver) {
+            humanBar.classList.add('victory-fade');
+            botBar.classList.add('victory-fade');
+        } else if (activePlayer === 1) {
+            humanBar.classList.add('active-p1');
+            botBar.classList.add('inactive');
+            humanClockEl.classList.add('ticking-p1');
+        } else {
+            botBar.classList.add('active-p2');
+            humanBar.classList.add('inactive');
+            botClockEl.classList.add('ticking-p2');
+        }
+        updateBorderHighlights();
+        return;
+    }
+
+    humanNameEl.textContent = 'You';
+    humanClockEl.querySelector('.clock-icon').style.display = '';
+    botClockEl.querySelector('.clock-icon').style.display = '';
+    botNameEl.textContent = 'hex-zero';
+
     const botPlayer = humanPlayer === 1 ? 2 : 1;
     humanBadge.classList.remove('p1', 'p2');
     botBadge.classList.remove('p1', 'p2');
@@ -394,7 +619,7 @@ function stopClock() {
 }
 
 function startClock() {
-    if (!clockEnabled || clockRunning || gameOver) return;
+    if (settings.spectatorMode || !clockEnabled || clockRunning || gameOver) return;
     clockRunning = true;
     lastTickMs = performance.now();
     clockTimer = setInterval(() => {
@@ -423,7 +648,7 @@ function startClock() {
 function resetClocks() {
     stopClock();
     const [bSec, iSec] = settings.clock.split(',').map(Number);
-    clockEnabled = bSec > 0;
+    clockEnabled = bSec > 0 && !settings.spectatorMode;
     baseMs = bSec * 1000;
     incMs = iSec * 1000;
     clocks = { 1: baseMs, 2: baseMs };
@@ -486,6 +711,7 @@ function findWinningPath(cells, n, winner) {
 
 function animateWinningPath(cells, winner, moveCount) {
     clearWinAnimations();
+    clearHeatmap();
     const orderedPath = findWinningPath(cells, boardSize, winner);
 
     for (let i = 0; i < cells.length; i++) {
@@ -511,12 +737,16 @@ function animateWinningPath(cells, winner, moveCount) {
         winAnimTimers.push(timer);
     });
 
-    // Show big centered victory banner right after the winning path finishes sweeping
     const bannerDelay = 260 + orderedPath.length * 75;
     winAnimTimers.push(
         setTimeout(() => {
             const dirText = winner === 1 ? 'Top ↔ Bottom' : 'Left ↔ Right';
-            showVictoryOverlay(winner, `${dirText} · ${moveCount} moves`);
+            if (settings.spectatorMode && settings.specAutoRematch) {
+                showToast(`${winner === 1 ? 'Green' : 'Pink'} wins in ${moveCount} moves — next game...`, 2800);
+                autoRematchTimer = setTimeout(() => startNewGame(false), 3000);
+            } else {
+                showVictoryOverlay(winner, `${dirText} · ${moveCount} moves`);
+            }
         }, bannerDelay)
     );
 }
@@ -555,6 +785,8 @@ function buildBoardSVG(n) {
     svg.setAttribute('viewBox', `0 0 ${width.toFixed(1)} ${height.toFixed(1)}`);
 
     const cellsGroup = document.createElementNS(svgNS, 'g');
+    heatmapGroup = document.createElementNS(svgNS, 'g');
+    moveNumGroup = document.createElementNS(svgNS, 'g');
     const bordersGroup = document.createElementNS(svgNS, 'g');
     bordersGroup.setAttribute('fill', 'none');
     bordersGroup.setAttribute('stroke-width', '3.8');
@@ -564,6 +796,7 @@ function buildBoardSVG(n) {
     cellEls = new Array(n * n);
     cellCenters = new Array(n * n);
     prevCells = new Array(n * n).fill(0);
+    moveNumbers = new Array(n * n).fill(0);
     borderP1Els = [];
     borderP2Els = [];
 
@@ -617,6 +850,8 @@ function buildBoardSVG(n) {
     });
 
     svg.appendChild(cellsGroup);
+    svg.appendChild(heatmapGroup);
+    svg.appendChild(moveNumGroup);
     svg.appendChild(bordersGroup);
     svg.appendChild(swapOverlayEl);
     container.innerHTML = '';
@@ -625,7 +860,7 @@ function buildBoardSVG(n) {
 
 /* ================= GAMEPLAY ACTIONS ================= */
 function performHumanSwap() {
-    if (busy || gameOver || swapUsed) return;
+    if (settings.spectatorMode || busy || gameOver || swapUsed) return;
     swapUsed = true;
     hideSwapOverlay();
     sfxSwap();
@@ -652,7 +887,7 @@ function performHumanSwap() {
 }
 
 function onCellClick(r, c) {
-    if (busy || gameOver) return;
+    if (settings.spectatorMode || busy || gameOver) return;
 
     if (
         boardSize === 11 &&
@@ -694,6 +929,7 @@ function onCellClick(r, c) {
 
 function startNewGame(forceReloadSize = false) {
     clearWinAnimations();
+    clearHeatmap();
     hideSwapOverlay();
     hideVictoryOverlay();
     rematchBtn.classList.remove('visible');
@@ -703,6 +939,11 @@ function startNewGame(forceReloadSize = false) {
     swapUsed = false;
     openingMove = null;
     lastBotStats = null;
+    spectatorPaused = false;
+    spectatorThinking = false;
+    spectatorLastStats = { 1: null, 2: null };
+    resetEvalBar();
+    updateSpectatorControls();
 
     if (forceReloadSize || settings.size !== loadedModelSize) {
         boardSize = settings.size;
@@ -716,16 +957,19 @@ function startNewGame(forceReloadSize = false) {
             sims: getActiveSims(),
             minDelayMs: getBotDelayMs(),
             autoStart: true,
+            spectator: settings.spectatorMode,
         });
         return;
     }
 
     boardSize = settings.size;
     prevCells = new Array(boardSize * boardSize).fill(0);
+    moveNumbers = new Array(boardSize * boardSize).fill(0);
+    renderMoveNumbers();
     resetClocks();
 
-    busy = humanPlayer === 2;
-    if (busy && clockEnabled) startClock();
+    busy = settings.spectatorMode || humanPlayer === 2;
+    if (!settings.spectatorMode && busy && clockEnabled) startClock();
     statusEl.textContent = '';
 
     worker.postMessage({
@@ -733,6 +977,7 @@ function startNewGame(forceReloadSize = false) {
         humanPlayer,
         sims: getActiveSims(),
         minDelayMs: getBotDelayMs(),
+        spectator: settings.spectatorMode,
     });
 }
 
@@ -755,6 +1000,20 @@ function syncModalFromDraft() {
     customSimsVal.textContent = draftSettings.customSims;
     realisticDelayToggle.checked = draftSettings.realisticDelay;
     showStatsToggle.checked = draftSettings.showStats;
+
+    // Secret panel values
+    secretPanel.classList.toggle('unlocked', secretUnlocked);
+    spectatorToggle.checked = draftSettings.spectatorMode;
+    specP1SimsRange.value = draftSettings.specP1Sims;
+    specP1SimsVal.textContent = draftSettings.specP1Sims;
+    specP2SimsRange.value = draftSettings.specP2Sims;
+    specP2SimsVal.textContent = draftSettings.specP2Sims;
+    specDelayRange.value = draftSettings.specDelayMs;
+    specDelayVal.textContent = `${(draftSettings.specDelayMs / 1000).toFixed(1)}s`;
+    setSegActive(specOpeningGroup, draftSettings.specOpening);
+    specHeatmapToggle.checked = draftSettings.specHeatmap;
+    specNumbersToggle.checked = draftSettings.specNumbers;
+    specAutorematchToggle.checked = draftSettings.specAutoRematch;
 }
 
 function bindSegGroup(groupEl, targetObjFn, key, isNumber = false, onChange = null) {
@@ -767,6 +1026,24 @@ function bindSegGroup(groupEl, targetObjFn, key, isNumber = false, onChange = nu
         if (onChange) onChange();
     });
 }
+
+// Secret 3-tap unlock listener
+secretTriggerBtn.addEventListener('click', () => {
+    secretTapCount++;
+    if (secretTapTimer) clearTimeout(secretTapTimer);
+    if (secretTapCount >= 3) {
+        secretTapCount = 0;
+        secretUnlocked = !secretUnlocked;
+        secretPanel.classList.toggle('unlocked', secretUnlocked);
+        if (secretUnlocked) {
+            playTone(660, 0.08, 'triangle', 0.12, 0);
+            playTone(880, 0.12, 'triangle', 0.12, 0.08);
+            secretPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        return;
+    }
+    secretTapTimer = setTimeout(() => { secretTapCount = 0; }, 1500);
+});
 
 // Home quick selectors
 bindSegGroup(homeSizeGroup, () => settings, 'size', true, () => {
@@ -787,8 +1064,10 @@ playCtaBtn.addEventListener('click', () => {
 
 homeBtn.addEventListener('click', () => {
     clearWinAnimations();
+    clearHeatmap();
     stopClock();
     hideVictoryOverlay();
+    spectatorThinking = false;
     worker.postMessage({ type: 'cancel' });
     onHomeScreen = true;
     renderSizeGroups();
@@ -807,6 +1086,7 @@ bindSegGroup(sizeGroup, () => draftSettings, 'size', true);
 bindSegGroup(diffGroup, () => draftSettings, 'difficulty', false);
 bindSegGroup(clockGroup, () => draftSettings, 'clock', false);
 bindSegGroup(colorGroup, () => draftSettings, 'colorPref', false);
+bindSegGroup(specOpeningGroup, () => draftSettings, 'specOpening', false);
 
 customSimsToggle.addEventListener('change', () => {
     draftSettings.useCustomSims = customSimsToggle.checked;
@@ -821,6 +1101,69 @@ realisticDelayToggle.addEventListener('change', () => {
 });
 showStatsToggle.addEventListener('change', () => {
     draftSettings.showStats = showStatsToggle.checked;
+});
+
+// Secret spectator settings listeners
+spectatorToggle.addEventListener('change', () => {
+    draftSettings.spectatorMode = spectatorToggle.checked;
+});
+specP1SimsRange.addEventListener('input', () => {
+    draftSettings.specP1Sims = Number(specP1SimsRange.value);
+    specP1SimsVal.textContent = draftSettings.specP1Sims;
+});
+specP2SimsRange.addEventListener('input', () => {
+    draftSettings.specP2Sims = Number(specP2SimsRange.value);
+    specP2SimsVal.textContent = draftSettings.specP2Sims;
+});
+specDelayRange.addEventListener('input', () => {
+    draftSettings.specDelayMs = Number(specDelayRange.value);
+    specDelayVal.textContent = `${(draftSettings.specDelayMs / 1000).toFixed(1)}s`;
+});
+specHeatmapToggle.addEventListener('change', () => {
+    draftSettings.specHeatmap = specHeatmapToggle.checked;
+});
+specNumbersToggle.addEventListener('change', () => {
+    draftSettings.specNumbers = specNumbersToggle.checked;
+});
+specAutorematchToggle.addEventListener('change', () => {
+    draftSettings.specAutoRematch = specAutorematchToggle.checked;
+});
+
+// Spectator live playback buttons
+specPlayBtn.addEventListener('click', () => {
+    if (!settings.spectatorMode) return;
+    spectatorPaused = !spectatorPaused;
+    if (spectatorPaused) {
+        worker.postMessage({ type: 'cancel' });
+        spectatorThinking = false;
+        clearHeatmap();
+    } else if (!gameOver) {
+        requestSpectatorStep();
+    }
+    updateSpectatorControls();
+});
+
+specStepBtn.addEventListener('click', () => {
+    if (!settings.spectatorMode || !spectatorPaused || gameOver || spectatorThinking) return;
+    requestSpectatorStep();
+});
+
+specSpeedBtn.addEventListener('click', () => {
+    const idx = SPEED_PRESETS.findIndex((ms) => ms > settings.specDelayMs);
+    settings.specDelayMs = idx === -1 ? SPEED_PRESETS[0] : SPEED_PRESETS[idx];
+    draftSettings.specDelayMs = settings.specDelayMs;
+    saveSettings();
+    updateSpectatorControls();
+});
+
+specExitBtn.addEventListener('click', () => {
+    worker.postMessage({ type: 'cancel' });
+    settings.spectatorMode = false;
+    draftSettings.spectatorMode = false;
+    spectatorPaused = false;
+    spectatorThinking = false;
+    saveSettings();
+    startNewGame(false);
 });
 
 settingsBtn.addEventListener('click', () => {
@@ -872,9 +1215,20 @@ worker.onmessage = (e) => {
             return;
         }
 
-        busy = msg.autoStart ? humanPlayer === 2 : false;
-        if (busy && clockEnabled) startClock();
+        busy = settings.spectatorMode || (msg.autoStart ? humanPlayer === 2 : false);
+        if (!settings.spectatorMode && busy && clockEnabled) startClock();
         statusEl.textContent = '';
+        return;
+    }
+
+    if (msg.type === 'spectatorPreview') {
+        if (!settings.spectatorMode || onHomeScreen || gameOver) return;
+        if (msg.botStats) {
+            spectatorLastStats[msg.actingPlayer] = msg.botStats;
+            updateEvalBar(msg.actingPlayer, msg.botStats.rootValue);
+            updateBotSub();
+        }
+        renderHeatmap(msg.candidates, msg.actingPlayer, msg.chosenIdx);
         return;
     }
 
@@ -904,12 +1258,28 @@ worker.onmessage = (e) => {
         if (onHomeScreen) return;
         if (gameOver && msg.lastMove) return;
 
-        const botPlayer = humanPlayer === 1 ? 2 : 1;
-        if (msg.botStats) {
-            lastBotStats = msg.botStats;
-            sfxPlace(botPlayer);
-            if (clockEnabled && clockRunning && msg.winner === 0) {
-                clocks[botPlayer] = Math.min(baseMs, clocks[botPlayer] + incMs);
+        if (settings.spectatorMode) {
+            spectatorThinking = false;
+            clearHeatmap();
+            if (msg.lastMove && msg.actingPlayer) {
+                sfxPlace(msg.actingPlayer);
+                const idx = msg.lastMove[0] * boardSize + msg.lastMove[1];
+                moveNumbers[idx] = msg.moveCount;
+                if (msg.botStats) {
+                    spectatorLastStats[msg.actingPlayer] = msg.botStats;
+                    if (!msg.botStats.isRandomOpening) {
+                        updateEvalBar(msg.actingPlayer, msg.botStats.rootValue);
+                    }
+                }
+            }
+        } else {
+            const botPlayer = humanPlayer === 1 ? 2 : 1;
+            if (msg.botStats) {
+                lastBotStats = msg.botStats;
+                sfxPlace(botPlayer);
+                if (clockEnabled && clockRunning && msg.winner === 0) {
+                    clocks[botPlayer] = Math.min(baseMs, clocks[botPlayer] + incMs);
+                }
             }
         }
 
@@ -937,16 +1307,31 @@ worker.onmessage = (e) => {
             const [lr, lc] = msg.lastMove;
             cellEls[lr * boardSize + lc]?.classList.add('last');
         }
+        renderMoveNumbers();
 
         activePlayer = msg.currentPlayer;
 
         if (msg.winner !== 0) {
             gameOver = true;
             busy = false;
+            spectatorThinking = false;
             hideSwapOverlay();
             stopClock();
             statusEl.textContent = '';
+            updateSpectatorControls();
             animateWinningPath(msg.cells, msg.winner, msg.moveCount);
+            return;
+        }
+
+        if (settings.spectatorMode) {
+            busy = true;
+            hideSwapOverlay();
+            statusEl.textContent = '';
+            updatePlayerBars();
+            updateSpectatorControls();
+            if (!spectatorPaused) {
+                requestSpectatorStep();
+            }
             return;
         }
 
