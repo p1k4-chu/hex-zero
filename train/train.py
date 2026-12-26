@@ -36,8 +36,13 @@ def evaluate_batch(model: HexNet, states_np: np.ndarray, device: torch.device):
     x = torch.from_numpy(states_np).to(device, non_blocking=True)
     with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=(device.type == "cuda")):
         logits, values = model(x)
-    probs = F.softmax(logits.float(), dim=-1).cpu().numpy()
-    vals = values.float().squeeze(-1).cpu().numpy()
+    logits = logits.float()
+    values = values.float().squeeze(-1)
+    if not (torch.isfinite(logits).all() and torch.isfinite(values).all()):
+        logits = torch.nan_to_num(logits, nan=0.0, posinf=0.0, neginf=0.0)
+        values = torch.nan_to_num(values, nan=0.0, posinf=0.0, neginf=0.0)
+    probs = F.softmax(logits, dim=-1).cpu().numpy()
+    vals = values.cpu().numpy()
     return probs, vals
 
 
@@ -56,7 +61,10 @@ def play_parallel_games(
     active = list(range(num_games))
     dir_alpha = max(0.08, 10.0 / (board_size * board_size))
 
-    while active:
+    max_steps = board_size * board_size + 2
+    step = 0
+    while active and step < max_steps:
+        step += 1
         for i in active:
             batch_mcts.reset(i, boards[i])
 
@@ -79,9 +87,15 @@ def play_parallel_games(
             state = boards[i].get_canonical_state()
             trajectories[i].append((state, pi, boards[i].current_player()))
 
-            temp = 1.0 if boards[i].move_count() < temp_moves else 0.0
+            prev_moves = boards[i].move_count()
+            temp = 1.0 if prev_moves < temp_moves else 0.0
             canonical_action = batch_mcts.select_action(i, temp)
             boards[i].play_action(boards[i].canonical_to_real(canonical_action))
+
+            if boards[i].move_count() == prev_moves and not boards[i].is_terminal():
+                legal = np.flatnonzero(boards[i].get_legal_moves_canonical())
+                if len(legal) > 0:
+                    boards[i].play_action(boards[i].canonical_to_real(int(random.choice(legal))))
 
             if not boards[i].is_terminal():
                 still_active.append(i)
@@ -90,6 +104,8 @@ def play_parallel_games(
     samples = []
     for i in range(num_games):
         winner = boards[i].winner()
+        if winner == 0:
+            continue
         for state, pi, player in trajectories[i]:
             z = 1.0 if player == winner else -1.0
             samples.append((state, pi, z))
@@ -111,14 +127,18 @@ def eval_vs_random_batched(
     bot_players = [1 if g % 2 == 0 else 2 for g in range(num_games)]
     active = list(range(num_games))
 
-    while active:
+    max_steps = board_size * board_size + 2
+    step = 0
+    while active and step < max_steps:
+        step += 1
         bot_turn = [i for i in active if boards[i].current_player() == bot_players[i]]
         rand_turn = [i for i in active if boards[i].current_player() != bot_players[i]]
 
         for i in rand_turn:
             legal = np.flatnonzero(boards[i].get_legal_moves_canonical())
-            action = int(random.choice(legal))
-            boards[i].play_action(boards[i].canonical_to_real(action))
+            if len(legal) > 0:
+                action = int(random.choice(legal))
+                boards[i].play_action(boards[i].canonical_to_real(action))
 
         if bot_turn:
             for i in bot_turn:
@@ -137,8 +157,13 @@ def eval_vs_random_batched(
                         mctss[idx].expand_and_backprop(probs, float(val))
 
             for i in bot_turn:
+                prev_moves = boards[i].move_count()
                 action = mctss[i].select_action(0.0)
                 boards[i].play_action(boards[i].canonical_to_real(action))
+                if boards[i].move_count() == prev_moves and not boards[i].is_terminal():
+                    legal = np.flatnonzero(boards[i].get_legal_moves_canonical())
+                    if len(legal) > 0:
+                        boards[i].play_action(boards[i].canonical_to_real(int(random.choice(legal))))
 
         active = [i for i in active if not boards[i].is_terminal()]
 
@@ -167,7 +192,9 @@ def train_epoch(model, optimizer, buffer, batch_size, steps, device):
 
         optimizer.zero_grad()
         loss.backward()
-        optimizer.step()
+        if torch.isfinite(loss):
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
 
         total_p_loss += p_loss.item()
         total_kl += (p_loss - pi_ent).item()
@@ -209,11 +236,11 @@ def main():
             optimizer.load_state_dict(ckpt["optimizer_state"])
             for g in optimizer.param_groups:
                 g["lr"] = args.lr
-        print(f"Resumed {args.resume} at iter {start_iter} ({args.size}x{args.size}) on {device}")
+        print(f"Resumed {args.resume} at iter {start_iter} ({args.size}x{args.size}) on {device}", flush=True)
     else:
         model = HexNet(args.size, args.blocks, args.channels).to(device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
-        print(f"Training hex-zero ({args.size}x{args.size}, {args.blocks}b/{args.channels}c) on {device}")
+        print(f"Training hex-zero ({args.size}x{args.size}, {args.blocks}b/{args.channels}c) on {device}", flush=True)
 
     replay_buffer = deque(maxlen=args.buffer_size)
     os.makedirs(args.save_dir, exist_ok=True)
@@ -241,9 +268,10 @@ def main():
             f"\n[Iter {it:03d}/{args.iters}] "
             f"p_loss={p_loss:.3f} | kl={kl_loss:.3f} | v_loss={v_loss:.3f} | "
             f"vs_random={win_rate * 100:5.1f}% | "
-            f"buf={len(replay_buffer)} | {dt:.1f}s"
+            f"buf={len(replay_buffer)} | {dt:.1f}s",
+            flush=True,
         )
-        print(render_board(last_board))
+        print(render_board(last_board), flush=True)
 
         ckpt_data = {
             "iter": it,
