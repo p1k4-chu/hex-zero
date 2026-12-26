@@ -223,6 +223,7 @@ def main():
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--save-dir", type=str, default="checkpoints")
     parser.add_argument("--resume", type=str, default=None, help="Path to .pt checkpoint to resume from")
+    parser.add_argument("--temp-moves", type=int, default=8, help="Stochastic opening moves before greedy play")
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -251,7 +252,7 @@ def main():
 
     replay_buffer = deque(maxlen=args.buffer_size)
     os.makedirs(args.save_dir, exist_ok=True)
-    temp_moves = max(10, args.size * 2)
+    temp_moves = args.temp_moves
 
     for it in range(start_iter, args.iters + 1):
         t0 = time.time()
